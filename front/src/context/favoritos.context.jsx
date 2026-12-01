@@ -43,8 +43,8 @@ export function FavoritosProvider({ children }) {
     const alternarFavorito = async (recetaId) => {
         const existente = favoritoDe(recetaId)
         if (existente) {
-            await deleteFavorito(existente._id)
-            setFavoritos((previos) => previos.filter((favorito) => favorito._id !== existente._id))
+            await deleteFavorito(existente.recetaId)
+            setFavoritos((previos) => previos.filter((favorito) => favorito.recetaId !== existente.recetaId))
             return false
         }
         const nuevo = await createFavorito(recetaId)

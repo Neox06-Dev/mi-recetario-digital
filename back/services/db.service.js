@@ -20,12 +20,12 @@ export async function ping() {
 
 // Indices que sostienen las reglas del modelo:
 // - el email identifica al usuario (unico)
-// - un usuario no puede guardar dos veces la misma receta en favoritos
+// - los favoritos se guardan dentro de cada usuario
 // - las busquedas por categoria y por autor son las mas frecuentes
 export async function ensureIndexes() {
     await db.collection("usuarios").createIndex({ email: 1 }, { unique: true })
     await db.collection("recetas").createIndex({ categoria: 1, fechaCreacion: -1 })
     await db.collection("recetas").createIndex({ "autor.email": 1 })
     await db.collection("categorias").createIndex({ slug: 1 })
-    await db.collection("favoritos").createIndex({ usuarioEmail: 1, recetaId: 1 }, { unique: true })
+    await db.collection("usuarios").createIndex({ "favoritos.recetaId": 1 })
 }

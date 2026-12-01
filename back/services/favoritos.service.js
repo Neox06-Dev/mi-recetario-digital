@@ -1,23 +1,40 @@
 import { db, toObjectId } from "./db.service.js"
 import { httpError } from "../errors.js"
 
-export async function getFavoritos(usuario) {
-    const favoritos = await db.collection("favoritos").aggregate([
-        { $match: { usuarioEmail: usuario.email } },
-        { $sort: { fechaCreacion: -1 } },
-        {
-            $lookup: {
-                from: "recetas",
-                localField: "recetaId",
-                foreignField: "_id",
-                as: "receta"
-            }
-        },
-        { $unwind: { path: "$receta", preserveNullAndEmptyArrays: true } }
-    ]).toArray()
+function favoritoPublico(favorito, receta) {
+    return {
+        // Se conserva _id para no romper el contrato actual del frontend.
+        // Ahora identifica a la receta dentro del array embebido.
+        _id: favorito.recetaId.toString(),
+        usuarioEmail: favorito.usuarioEmail,
+        recetaId: favorito.recetaId,
+        fechaCreacion: favorito.fechaCreacion,
+        receta
+    }
+}
 
-    // Si la receta fue eliminada, no la mostramos
-    return favoritos.filter(favorito => favorito.receta && !favorito.receta.eliminado)
+export async function getFavoritos(usuario) {
+    const usuarioDB = await db.collection("usuarios").findOne(
+        { email: usuario.email },
+        { projection: { email: 1, favoritos: 1 } }
+    )
+    if (!usuarioDB?.favoritos?.length) return []
+
+    const favoritosOrdenados = [...usuarioDB.favoritos].sort(
+        (a, b) => new Date(b.fechaCreacion) - new Date(a.fechaCreacion)
+    )
+    const ids = favoritosOrdenados.map((favorito) => favorito.recetaId)
+    const recetas = await db.collection("recetas")
+        .find({ _id: { $in: ids }, eliminado: { $ne: true } })
+        .toArray()
+    const recetasPorId = new Map(recetas.map((receta) => [receta._id.toString(), receta]))
+
+    return favoritosOrdenados
+        .map((favorito) => {
+            const receta = recetasPorId.get(favorito.recetaId.toString())
+            return receta ? favoritoPublico({ ...favorito, usuarioEmail: usuario.email }, receta) : null
+        })
+        .filter(Boolean)
 }
 
 export async function saveFavorito(recetaId, usuario) {
@@ -25,23 +42,47 @@ export async function saveFavorito(recetaId, usuario) {
     if (!_id) throw httpError(400, "El id de la receta no es valido")
     const receta = await db.collection("recetas").findOne({ _id, eliminado: { $ne: true } })
     if (!receta) throw httpError(404, "Receta no encontrada")
-    const existe = await db.collection("favoritos").findOne({ usuarioEmail: usuario.email, recetaId: _id })
-    if (existe) return { ...existe, receta }
+
+    const usuarioDB = await db.collection("usuarios").findOne({ email: usuario.email })
+    if (!usuarioDB) throw httpError(404, "Usuario no encontrado")
+
+    const existente = (usuarioDB.favoritos ?? []).find(
+        (favorito) => favorito.recetaId.toString() === _id.toString()
+    )
+    if (existente) return favoritoPublico({ ...existente, usuarioEmail: usuario.email }, receta)
+
     const favorito = {
-        usuarioEmail: usuario.email,
         recetaId: _id,
         fechaCreacion: new Date().toISOString()
     }
-    const { insertedId } = await db.collection("favoritos").insertOne(favorito)
-    return { ...favorito, _id: insertedId, receta }
+    const resultado = await db.collection("usuarios").updateOne(
+        { email: usuario.email, "favoritos.recetaId": { $ne: _id } },
+        { $push: { favoritos: favorito } }
+    )
+    if (resultado.modifiedCount === 0) {
+        const actualizado = await db.collection("usuarios").findOne({ email: usuario.email })
+        const guardado = actualizado?.favoritos?.find(
+            (item) => item.recetaId.toString() === _id.toString()
+        )
+        if (guardado) return favoritoPublico({ ...guardado, usuarioEmail: usuario.email }, receta)
+        throw httpError(503, "No se pudo guardar el favorito")
+    }
+    return favoritoPublico({ ...favorito, usuarioEmail: usuario.email }, receta)
 }
 
 export async function deleteFavorito(id, usuario) {
     const _id = toObjectId(id)
     if (!_id) return null
-    const favorito = await db.collection("favoritos").findOne({ _id })
+    const usuarioDB = await db.collection("usuarios").findOne({ email: usuario.email })
+    if (!usuarioDB) return null
+    const favorito = (usuarioDB.favoritos ?? []).find(
+        (item) => item.recetaId.toString() === _id.toString()
+    )
     if (!favorito) return null
-    if (favorito.usuarioEmail !== usuario.email) throw httpError(403, "Ese favorito no es tuyo")
-    await db.collection("favoritos").deleteOne({ _id })
-    return favorito
+
+    await db.collection("usuarios").updateOne(
+        { email: usuario.email },
+        { $pull: { favoritos: { recetaId: _id } } }
+    )
+    return { ...favorito, usuarioEmail: usuario.email }
 }

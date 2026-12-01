@@ -366,11 +366,12 @@ async function main() {
     destino.password = ""
     console.log("Conectando a", destino.toString(), "-", config.dbName)
 
+    // Favoritos ahora viven embebidos en usuarios; quitamos la colección anterior.
+    await db.collection("favoritos").drop().catch(() => false)
     await Promise.all([
         db.collection("usuarios").deleteMany({}),
         db.collection("recetas").deleteMany({}),
-        db.collection("categorias").deleteMany({}),
-        db.collection("favoritos").deleteMany({})
+        db.collection("categorias").deleteMany({})
     ])
 
     // Usuarios con password encriptada
@@ -380,6 +381,7 @@ async function main() {
         usuariosConPassword.push({
             ...resto,
             password: await bcrypt.hash(password, 10),
+            favoritos: [],
             fechaCreacion: haceDias(40)
         })
     }
@@ -400,18 +402,20 @@ async function main() {
 
     // Favoritos de la usuaria demo
     const recetasDB = await db.collection("recetas").find({}).toArray()
-    const favoritas = ["Paella valenciana", "Brownies de chocolate", "Limonada con menta y jengibre"]
-    const favoritos = recetasDB
-        .filter(receta => favoritas.includes(receta.titulo))
+    const titulosFavoritos = ["Paella valenciana", "Brownies de chocolate", "Limonada con menta y jengibre"]
+    const favoritosIniciales = recetasDB
+        .filter(receta => titulosFavoritos.includes(receta.titulo))
         .map((receta, indice) => ({
-            usuarioEmail: "sofia@recetario.com",
             recetaId: receta._id,
             fechaCreacion: haceDias(indice)
         }))
-    if (favoritos.length > 0) await db.collection("favoritos").insertMany(favoritos)
+    await db.collection("usuarios").updateOne(
+        { email: "sofia@recetario.com" },
+        { $set: { favoritos: favoritosIniciales } }
+    )
     await ensureIndexes()
 
-    console.log(`Listo: ${usuariosConPassword.length} usuarios, ${categorias.length} categorias, ${recetasCompletas.length} recetas, ${favoritos.length} favoritos`)
+    console.log(`Listo: ${usuariosConPassword.length} usuarios, ${categorias.length} categorias, ${recetasCompletas.length} recetas, ${favoritosIniciales.length} favoritos embebidos`)
     console.log("Usuarios de prueba:")
     usuarios.forEach(u => console.log(` - ${u.email} / ${u.password} (${u.rol})`))
     process.exit(0)

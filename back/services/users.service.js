@@ -21,6 +21,7 @@ export async function saveUser(usuario) {
     usuario.password = await bcrypt.hash(usuario.password, 10)
     delete usuario.passwordConfirm
     usuario.rol = "user" // El rol nunca llega desde el cliente: arranca siempre como user
+    usuario.favoritos = []
     usuario.fechaCreacion = new Date().toISOString()
     const { insertedId } = await db.collection("usuarios").insertOne(usuario)
     return {
