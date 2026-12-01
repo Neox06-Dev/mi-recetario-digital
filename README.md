@@ -4,7 +4,7 @@ Aplicación full stack MERN para guardar recetas, organizarlas por tipo de comid
 
 Trabajo práctico del **Parcial 2 de Aplicaciones Híbridas**
 
-![Home del recetario](docs/capturas/01-home.jpg)
+![Home del recetario](/docs/capturas/01-home.jpg)
 
 ---
 
@@ -16,7 +16,7 @@ Trabajo práctico del **Parcial 2 de Aplicaciones Híbridas**
 | --- | --- |
 | Publicar recetas | Formulario con validación en front y back → `POST /api/recetas` (el autor se toma del JWT, nunca del body) |
 | Clasificar por tipo de comida | Entidad **categorías** (CRUD propio) + campo `categoria` en cada receta |
-| Guardar favoritas | Entidad **favoritos** por usuario, con `$lookup` a la receta |
+| Guardar favoritas | Array `favoritos` embebido dentro de cada usuario; el service completa los datos consultando las recetas guardadas |
 | Agregar ingredientes y pasos | Arrays dentro de la receta, con `useFieldArray` para agregar/quitar filas |
 | Buscar recetas por categoría | `GET /api/recetas?categoria=postres`, con chips de filtro y URLs compartibles |
 
@@ -85,7 +85,7 @@ recetario/
 ```bash
 cd back
 npm install
-# El archivo .env ya está incluido; si falta, copiar .env.example a .env
+# Crear el archivo .env a partir de .env.example y completar tus valores
 npm run seed      # opcional: carga usuarios, categorías y 12 recetas de ejemplo
 npm run dev       # nodemon → http://localhost:2026
 ```
@@ -135,19 +135,20 @@ Creados por el seed (contraseñas encriptadas con bcrypt):
 
 ## 5. Modelo de datos
 
-Base `recetario`, cuatro colecciones:
+Base `recetario`, tres colecciones principales:
 
 ### `usuarios`
 
 | Campo | Tipo | Detalle |
 | --- | --- | --- |
-| `_id` | ObjectId | |
+| `_id` | ObjectId |  |
 | `name` | string | mínimo 3 caracteres |
 | `username` | string | mínimo 3 caracteres |
 | `email` | string | único, validado con `z.email()` |
 | `password` | string | hash bcrypt (nunca se devuelve en las respuestas) |
 | `rol` | enum | `user` \| `admin` \| `superadmin` (por defecto `user`) |
-| `fechaCreacion` | ISO string | |
+| `favoritos` | array | `[{ recetaId, fechaCreacion }]`, embebido en el usuario |
+| `fechaCreacion` | ISO string |  |
 
 ### `recetas`
 
@@ -163,7 +164,7 @@ Base `recetario`, cuatro colecciones:
 | `dificultad` | enum | `facil` \| `media` \| `dificil` |
 | `imagen` | string | ruta (`/img/recetas/...`) o URL externa |
 | `autor` | objeto | `{ email, nombre, username }` tomado del token |
-| `fechaCreacion` / `fechaActualizacion` | ISO string | |
+| `fechaCreacion` / `fechaActualizacion` | ISO string |  |
 | `eliminado` | boolean | borrado lógico |
 
 ### `categorias`
@@ -171,16 +172,16 @@ Base `recetario`, cuatro colecciones:
 `nombre`, `slug` (generado automáticamente desde el nombre), `descripcion`, `emoji`, `orden`, `eliminado`.
 El `GET` devuelve además `totalRecetas`, calculado con un `$group` sobre las recetas activas.
 
-### `favoritos`
+### Favoritos embebidos
 
-`usuarioEmail`, `recetaId` (ObjectId), `fechaCreacion`. El listado se resuelve con `$lookup` + `$unwind` para devolver la receta completa.
+Los favoritos no tienen una colección propia. Se guardan dentro del documento de cada usuario como un array de objetos con los campos `recetaId` y `fechaCreacion`. Al consultar los favoritos, el service busca las recetas activas referenciadas y devuelve cada favorito junto con la información completa de su receta.
 
 **Índices** (creados por `ensureIndexes()` al iniciar el servidor y al correr el seed):
 
 | Colección | Índice | Para qué |
 | --- | --- | --- |
 | `usuarios` | `{ email: 1 }` único | Evitar cuentas duplicadas |
-| `favoritos` | `{ usuarioEmail: 1, recetaId: 1 }` único | Un favorito por usuario y receta |
+| `usuarios` | `{ "favoritos.recetaId": 1 }` | Consultas sobre recetas guardadas |
 | `recetas` | `{ categoria: 1, fechaCreacion: -1 }` | Listados y filtros por tipo de comida |
 | `recetas` | `{ "autor.email": 1 }` | "Mis recetas" |
 | `categorias` | `{ slug: 1 }` | Búsqueda por slug |
@@ -213,9 +214,9 @@ Todas las rutas cuelgan de `/api`. El token viaja en el header `authorization` (
 | PATCH | `/api/recetas/:id` | JWT + autor/admin | Actualiza campos puntuales |
 | DELETE | `/api/recetas/:id` | JWT + autor/admin | Borrado lógico (`eliminado: true`) |
 
-Filtros del listado: `categoria` (slug), `q` (título, descripción o ingrediente), `dificultad`, `tiempoMax`, `autor`, `orden` (`recientes` \| `antiguas` \| `rapidas` \| `titulo`), `page`, `limit`.
+Filtros del listado: `categoria` (slug), `q` (título, descripción o ingrediente), `dificultad`, `tiempoMax`, `autor`, `orden` (`recientes` | `antiguas` | `rapidas` | `titulo`), `page`, `limit`.
 
-```http
+```
 GET /api/recetas?categoria=postres&q=chocolate&orden=rapidas&page=1&limit=9
 ```
 
@@ -244,7 +245,7 @@ Al eliminar, si la categoría tiene recetas activas responde `400` con un mensaj
 | --- | --- | --- | --- |
 | GET | `/api/favoritos` | JWT | Favoritos del usuario logueado, con la receta incluida |
 | POST | `/api/favoritos` | JWT | Body `{ "recetaId": "..." }`, idempotente |
-| DELETE | `/api/favoritos/:id` | JWT | Solo el dueño del favorito |
+| DELETE | `/api/favoritos/:id` | JWT | Quita esa receta de los favoritos del usuario logueado |
 
 ### Códigos de estado usados
 
@@ -255,17 +256,23 @@ Al eliminar, si la categoría tiene recetas activas responde `400` con un mensaj
 ## 7. Autenticación con JWT
 
 1. `POST /api/usuarios/login` compara la contraseña con bcrypt y firma un token con `{ _id, email, name, username, rol }` y vencimiento de 2 h.
+
 2. El front guarda el usuario y el token en `localStorage` (contexto de sesión).
+
 3. Cada request agrega el header `authorization` con el token.
+
 4. `validateToken` verifica la firma y deja el payload en `req.usuario`; `validateRoles([...])` controla los permisos por rol.
-5. Además del rol, las recetas y los favoritos validan **propiedad del recurso** en el service (el autor de la receta o el dueño del favorito).
+
+5. Además del rol, las recetas validan **propiedad del recurso** en el service: un usuario común solo puede modificar o eliminar recetas cuyo autor coincide con su email; `admin` y `superadmin` conservan permisos de administración. Los favoritos se modifican solamente dentro del usuario autenticado.
 
 ---
 
 ## 8. Validación de datos
 
 - **Backend:** schemas de zod en `back/schemas/`. Los middlewares `validateUser`, `validateLogin`, `validateReceta`, `validateCategoria` y `validateFavorito` usan `parseAsync` y devuelven `400` con la lista de errores (`campo:mensaje`).
+
 - **Frontend:** los mismos criterios en `front/src/schemas/`, aplicados con `react-hook-form` + `zodResolver`, mostrando el error debajo de cada campo y deshabilitando el submit mientras envía.
+
 - Reglas destacadas: contraseña de 8+ caracteres con mayúscula, minúscula, número y símbolo; confirmación de contraseña; al menos un ingrediente y un paso por receta; email válido; slugs sin acentos.
 
 ---
@@ -273,13 +280,20 @@ Al eliminar, si la categoría tiene recetas activas responde `400` con un mensaj
 ## 9. Decisiones de diseño
 
 - **Lectura pública del catálogo:** `GET /api/recetas` y `GET /api/categorias` no piden token, para que el recetario se pueda explorar antes de registrarse. Las escrituras y los datos personales (favoritos, usuarios) sí están protegidos, igual que en la API vista en clase.
+
 - **El autor no viaja en el body:** se arma desde el token, así nadie puede publicar a nombre de otro.
+
 - **Borrado lógico:** las recetas y categorías usan `eliminado: true`, y todos los listados filtran con `{ $ne: true }`.
-- **Favoritos como colección aparte** (en vez de un array embebido en el usuario) para poder resolverlos con `$lookup` y mantener el documento del usuario liviano.
+
+- **Favoritos embebidos en usuarios:** cada usuario guarda sus `recetaId` favoritos dentro de su propio documento. El service consulta las recetas activas referenciadas para devolver la información completa sin crear una colección independiente.
+
 - **Conexión única a MongoDB** en `db.service.js`, reutilizada por todos los services.
+
 - **Imágenes servidas por la API** (`back/public/img/recetas`): el proyecto funciona sin depender de servicios externos. El formulario permite elegir una de la galería o pegar una URL.
+
 - **Estado global con Context:** sesión, categorías (para chips y nombres) y favoritos (para el corazón de las tarjetas y la página de favoritas).
-- **Rutas con `lazy` + `Suspense`** para cargar cada página solo cuando se necesita.
+
+- **Rutas con ****`lazy`**** + ****`Suspense`** para cargar cada página solo cuando se necesita.
 
 ---
 
@@ -287,18 +301,18 @@ Al eliminar, si la categoría tiene recetas activas responde `400` con un mensaj
 
 | Home | Listado de recetas |
 | --- | --- |
-| ![Home](docs/capturas/01-home.jpg) | ![Recetas](docs/capturas/02-recetas.jpg) |
+| ![Home](/docs/capturas/01-home.jpg) | ![Recetas](/docs/capturas/02-recetas.jpg) |
 
 | Detalle de receta | Formulario de receta |
 | --- | --- |
-| ![Detalle](docs/capturas/03-receta-detalle.jpg) | ![Formulario](docs/capturas/04-nueva-receta.jpg) |
+| ![Detalle](/docs/capturas/03-receta-detalle.jpg) | ![Formulario](/docs/capturas/04-nueva-receta.jpg) |
 
 | Login | Panel de categorías |
 | --- | --- |
-| ![Login](docs/capturas/05-login.jpg) | ![Categorías](docs/capturas/06-categorias.jpg) |
+| ![Login](/docs/capturas/05-login.jpg) | ![Categorías](/docs/capturas/06-categorias.jpg) |
 
 | Mobile home | Mobile detalle |
 | --- | --- |
-| ![Mobile home](docs/capturas/07-mobile-home.jpg) | ![Mobile detalle](docs/capturas/08-mobile-detalle.jpg) |
+| ![Mobile home](/docs/capturas/07-mobile-home.jpg) | ![Mobile detalle](/docs/capturas/08-mobile-detalle.jpg) |
 
 ---
