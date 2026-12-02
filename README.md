@@ -4,6 +4,8 @@ Aplicación full stack MERN para guardar recetas, organizarlas por tipo de comid
 
 Trabajo práctico del **Parcial 2 de Aplicaciones Híbridas**
 
+Página web: https://mi-recetario-digital-wdlp.onrender.com
+
 ![Home del recetario](/docs/capturas/01-home.jpg)
 
 ---
